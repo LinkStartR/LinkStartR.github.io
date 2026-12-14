@@ -4,26 +4,27 @@
   const SHJ = window.SHJ;
   const SERVICE = window.SHJSearch;
   const TYPE_LABELS = {
-    occurrence: "经文中的相关条目",
-    entity: "跨篇整理记录",
+    occurrence: "经文记载",
+    entity: "合并条目",
     original: "原文",
-    translation: "已有译文",
-    note: "原有注释"
+    translation: "译文",
+    note: "注释",
+    guide: "本站导读"
   };
   const STATUS_LABELS = {
-    supported: "分类判定支持",
-    candidate: "分类候选",
+    supported: "有分类依据",
+    candidate: "可能属于此类",
     unresolved: "尚未确定",
-    none: "尚未确定类别",
-    no_category: "尚未确定类别",
-    unmerged_candidate: "尚未归入整理实体",
-    same_entity: "身份复核为同一指称",
-    distinct_entities: "身份复核为不同指称",
-    canonical: "已整理为实体",
-    non_physical: "记录为非个体或地点实体",
+    none: "类别未定",
+    no_category: "类别未定",
+    unmerged_candidate: "尚未合并",
+    same_entity: "所指相同",
+    distinct_entities: "所指不同",
+    canonical: "已合并",
+    non_physical: "指某一种类或群体",
     unknown: "状态未提供"
   };
-  const RAW_STATUS_LABELS = { unmerged_candidate: "尚未归并的原始候选" };
+  const RAW_STATUS_LABELS = { unmerged_candidate: "单独列出，尚未合并" };
   const uiState = { q: "", filters: {}, sort: "source", pageSize: 30, page: 1, submitted: false };
 
   function el(tag, className, text) {
@@ -75,7 +76,7 @@
   }
 
   function categoryOptions() {
-    return [{ value: "none", label: "尚未确定类别" }, ...SHJ.bootstrap.categories.map(row => ({ value: row.categoryId, label: row.label }))];
+    return [{ value: "none", label: "类别未定" }, ...SHJ.bootstrap.categories.map(row => ({ value: row.categoryId, label: row.label }))];
   }
 
   function addStatusTags(parent, values) {
@@ -90,8 +91,8 @@
       const volume = volumeOptions().find(row => row.value === assertion.volumeId);
       const line = el("p", null, (volume ? volume.label : assertion.volumeId) + " · ");
       if (field === "category") {
-        const names = (assertion.categoryIds || []).map(id => id === "none" ? "尚未确定类别" : (SHJ.bootstrap.categories.find(row => row.categoryId === id)?.label || id));
-        line.append(document.createTextNode((names.length ? names.join("、") : "尚未确定类别") + " · " + labelFor(STATUS_LABELS, assertion.categoryStatus)));
+        const names = (assertion.categoryIds || []).map(id => id === "none" ? "类别未定" : (SHJ.bootstrap.categories.find(row => row.categoryId === id)?.label || id));
+        line.append(document.createTextNode((names.length ? names.join("、") : "类别未定") + " · " + labelFor(STATUS_LABELS, assertion.categoryStatus)));
       } else {
         addStatusTags(line, assertion.statuses || assertion.identityStatuses || []);
       }
@@ -107,36 +108,47 @@
     const heading = el("h2", "shj-search__result-title");
     const main = el("a");
     main.href = SHJ.linkTo(row.target);
-    main.textContent = (row.title || row.id).replace(/〔字形图:[^〕]+〕/g, "（原书嵌字图）");
+    const title = ["original", "translation", "note"].includes(row.type) ? TYPE_LABELS[row.type] : row.title;
+    main.textContent = (title || row.id).replace(/〔字形图:[^〕]+〕/g, "（原书字图）");
     heading.append(main);
     article.append(heading);
-    article.append(el("p", "shj-search__result-kind", TYPE_LABELS[row.type] || "相关内容"));
-    const sourceVolumes = row.type === "entity" ? row.volumeIds : [row.volumeId];
+    if (main.textContent !== TYPE_LABELS[row.type]) article.append(el("p", "shj-search__result-kind", TYPE_LABELS[row.type] || "相关内容"));
+    const sourceVolumes = ["entity", "guide"].includes(row.type) ? row.volumeIds : [row.volumeId];
     if (sourceVolumes && sourceVolumes.length) {
       const titles = sourceVolumes.map(id => volumeOptions().find(item => item.value === id)?.label || id);
       article.append(el("p", "shj-search__source", [...new Set(titles)].join("、")));
     }
-    if (row.sourceExcerpt) article.append(el("blockquote", "shj-search__excerpt", row.sourceExcerpt.replace(/〔字形图:[^〕]+〕/g, "（此处有原书嵌字图，可在读本查看）")));
+    if (row.sourceExcerpt && row.sourceExcerpt !== row.title) {
+      const excerpt = el("blockquote", "shj-search__excerpt");
+      const text = row.sourceExcerpt.replace(/〔字形图:[^〕]+〕/g, "（原书以图代字，可在经文中查看）");
+      const term = uiState.q.trim();
+      const parts = term ? text.split(term) : [text];
+      parts.forEach((part, i) => {
+        if (i) excerpt.append(el("mark", null, term));
+        excerpt.append(document.createTextNode(part));
+      });
+      article.append(excerpt);
+    }
     const categories = row.categoryIds || [];
     const categoryStatuses = row.categoryStatuses || [];
     const identityStatuses = row.identityStatuses || [];
     if (categories.includes("none") || categoryStatuses.some(value => ["unresolved", "pending", "rule_boundary_flag"].includes(value))) {
-      article.append(el("p", "shj-search__plain-status", "这条内容的类别尚未确认。"));
-    } else if (categoryStatuses.includes("candidate")) article.append(el("p", "shj-search__plain-status", "这条内容与所选类别的关系仍在判断。"));
-    if (identityStatuses.some(value => ["unresolved", "pending", "ambiguous"].includes(value))) article.append(el("p", "shj-search__plain-status", "这条内容的身份仍有未确定之处。"));
-    if (row.rawIdentityStatus === "unmerged_candidate") article.append(el("p", "shj-search__plain-status", "这条记录尚未与其他记录归并。"));
-    if ((row.rawIdentityStatuses || []).includes("unmerged_candidate")) article.append(el("p", "shj-search__plain-status", "其中有成员尚未与其他记录归并。"));
+      article.append(el("p", "shj-search__plain-status", "类别未定。"));
+    } else if (categoryStatuses.includes("candidate")) article.append(el("p", "shj-search__plain-status", "分类尚待确认。"));
+    if (identityStatuses.some(value => ["unresolved", "pending", "ambiguous"].includes(value))) article.append(el("p", "shj-search__plain-status", "原文所指尚有疑问。"));
+    if (identityStatuses.includes("unmerged_candidate")) article.append(el("p", "shj-search__plain-status", "本条尚未与其他记载合并。"));
+
     const sourceDetails = el("details", "shj-search__source-details");
-    sourceDetails.append(el("summary", null, "来源与整理说明"));
-    if (row.rawIdentityStatus) sourceDetails.append(el("p", "shj-search__raw-status", "原始候选状态：" + labelFor(RAW_STATUS_LABELS, row.rawIdentityStatus)));
+    sourceDetails.append(el("summary", null, "出处与考辨"));
+    if (row.rawIdentityStatus) sourceDetails.append(el("p", "shj-search__raw-status", "初次整理：" + labelFor(RAW_STATUS_LABELS, row.rawIdentityStatus)));
     if (row.rawIdentityStatuses && row.rawIdentityStatuses.length) {
-      const raw = el("p", "shj-search__raw-status", "成员原始候选状态：");
+      const raw = el("p", "shj-search__raw-status", "各条记载初次整理时的状态：");
       addStatusTags(raw, row.rawIdentityStatuses);
       sourceDetails.append(raw);
     }
     if (row.type !== "entity" && (categories.length || categoryStatuses.length)) {
       const states = el("div", "shj-search__states");
-      for (const id of categories) states.append(el("span", "shj-search__tag", id === "none" ? "尚未确定类别" : (SHJ.bootstrap.categories.find(item => item.categoryId === id)?.label || id)));
+      for (const id of categories) states.append(el("span", "shj-search__tag", id === "none" ? "类别未定" : (SHJ.bootstrap.categories.find(item => item.categoryId === id)?.label || id)));
       addStatusTags(states, categoryStatuses);
       sourceDetails.append(states);
     }
@@ -146,8 +158,8 @@
       sourceDetails.append(states);
     }
     if (row.type === "entity") {
-      addFacetAssertions(sourceDetails, "成员分类", row.categoryAssertions || [], "category");
-      addFacetAssertions(sourceDetails, "成员身份", row.identityAssertions || [], "identity");
+      addFacetAssertions(sourceDetails, "各条记载的分类", row.categoryAssertions || [], "category");
+      addFacetAssertions(sourceDetails, "各条记载的考辨", row.identityAssertions || [], "identity");
     }
     if (row.links && row.links.length) {
       const links = el("div", "shj-search__links");
@@ -166,46 +178,47 @@
     if (!SERVICE) throw new Error("检索服务尚未接入。");
     const root = el("section", "shj-search");
     root.dataset.state = "idle";
-    const title = el("h1", "shj-search__title", "检索与浏览");
+    const title = el("h1", "shj-search__title", "全书检索");
     root.append(title);
-    root.append(el("p", "shj-search__intro", "输入一个名字或词语即可查找原文、译文和相关记录。"));
+    root.append(el("p", "shj-search__intro", "查找十八篇中的原文、译注、条目和导读。"));
 
     const form = el("form", "shj-search__form");
+    form.setAttribute("role", "search");
+    form.setAttribute("aria-label", "全书检索");
     const queryField = el("div", "shj-search__field");
-    const queryLabel = el("label", null, "检索文字");
+    const queryLabel = el("label", null, "关键词");
     const queryInput = el("input", "shj-search__query");
     queryInput.type = "search";
     queryInput.id = "shj-search-query";
     queryInput.autocomplete = "off";
+    queryInput.placeholder = "输入名称或词句";
     queryInput.value = uiState.q;
     queryLabel.htmlFor = queryInput.id;
     queryField.append(queryLabel, queryInput);
-    form.append(queryField);
 
     const examples = el("div", "shj-search__examples");
-    examples.append(el("span", null, "试试："));
-    for (const word of ["精卫", "青丘山", "夸父"]) {
+    examples.append(el("span", null, "试试"));
+    for (const word of ["九尾狐", "精卫", "刑天"]) {
       const button = el("button", "shj-search__example", word);
       button.type = "button";
       button.addEventListener("click", () => { queryInput.value = word; void runSearch(1, true); });
       examples.append(button);
     }
-    form.append(examples);
 
     const volumeSelect = makeMultiSelect("shj-search-volumes", "篇章（可多选）", volumeOptions(), uiState.filters.volumeIds || []);
     const categorySelect = makeMultiSelect("shj-search-categories", "类别（可多选）", categoryOptions(), uiState.filters.categories || []);
-    const typeSelect = makeMultiSelect("shj-search-types", "记录类型（可多选）", [
-      ["occurrence", "对象出现"], ["entity", "整理实体"], ["original", "原文"], ["translation", "原译文"], ["note", "原注释"]
+    const typeSelect = makeMultiSelect("shj-search-types", "内容类型（可多选）", [
+      ["occurrence", "经文记载"], ["entity", "合并条目"], ["original", "原文"], ["translation", "译文"], ["note", "注释"], ["guide", "本站导读"]
     ].map(([value, label]) => ({ value, label })), uiState.filters.types || []);
     const categoryStatusSelect = makeMultiSelect("shj-search-category-status", "分类状态（可多选）", [
-      ["supported", "分类判定支持"], ["candidate", "分类候选"], ["unresolved", "尚未确定"]
+      ["supported", "有分类依据"], ["candidate", "可能属于此类"], ["unresolved", "尚未确定"]
     ].map(([value, label]) => ({ value, label })), uiState.filters.categoryStatuses || []);
-    const identityStatusSelect = makeMultiSelect("shj-search-identity-status", "身份状态（可多选）", [
-      ["canonical", "已整理为实体"], ["same_entity", "身份复核为同一指称"], ["distinct_entities", "身份复核为不同指称"],
-      ["unresolved", "身份尚未确定"], ["unmerged_candidate", "尚未归入整理实体"], ["non_physical", "记录为非个体或地点实体"]
+    const identityStatusSelect = makeMultiSelect("shj-search-identity-status", "考辨结果（可多选）", [
+      ["canonical", "已合并"], ["same_entity", "所指相同"], ["distinct_entities", "所指不同"],
+      ["unresolved", "尚未确定"], ["unmerged_candidate", "尚未合并"], ["non_physical", "指某一种类或群体"]
     ].map(([value, label]) => ({ value, label })), uiState.filters.identityStatuses || []);
     const advanced = el("details", "shj-search__advanced");
-    advanced.append(el("summary", null, "更多筛选（篇章、类别与记录状态）"));
+    advanced.append(el("summary", null, "更多筛选"));
     const advancedFields = el("div", "shj-search__advanced-fields");
     for (const item of [volumeSelect, categorySelect, typeSelect, categoryStatusSelect, identityStatusSelect]) advancedFields.append(item.wrapper);
 
@@ -221,7 +234,7 @@
     advancedFields.append(sorting);
 
     const pageSizeField = el("div", "shj-search__field");
-    const pageSizeLabel = el("label", null, "每页结果");
+    const pageSizeLabel = el("label", null, "每页条数");
     const pageSize = el("select", "shj-search__page-size");
     pageSize.id = "shj-search-page-size";
     for (const value of [30, 50]) {
@@ -231,15 +244,19 @@
     pageSizeField.append(pageSizeLabel, pageSize);
     advancedFields.append(pageSizeField);
     advanced.append(advancedFields);
-    form.append(advanced);
 
     const actions = el("div", "shj-search__actions");
-    const submit = el("button", "shj-search__submit", "检索 / 浏览"); submit.type = "submit";
+    const submit = el("button", "shj-search__submit", "检索"); submit.type = "submit";
     const clear = el("button", "shj-search__clear", "清空"); clear.type = "button";
     actions.append(submit, clear);
-    form.append(actions);
+    const primary = el("div", "shj-search__primary");
+    primary.append(queryField, actions);
+    const secondary = el("div", "shj-search__secondary");
+    secondary.append(examples, advanced);
+    form.append(primary, secondary);
     root.append(form);
-    const status = el("p", "shj-search__status", "输入关键词后搜索，也可以展开更多筛选。空白搜索会浏览全部记录。");
+    const status = el("div", "shj-search__status", "不填关键词，直接检索即可浏览全部内容。");
+    status.tabIndex = -1;
     status.setAttribute("aria-live", "polite");
     root.append(status);
     const resultsHost = el("div", "shj-search__results");
@@ -281,7 +298,7 @@
           signal: controller.signal,
           onProgress: event => {
             if (!isCurrent()) return;
-            status.textContent = event.phase === "ready" ? "索引已就绪，正在查找…" : `正在读取篇章 ${event.completed}/${event.total}…`;
+            status.textContent = event.phase === "ready" ? "正在查找…" : `正在读取篇章 ${event.completed}/${event.total}…`;
           }
         });
         if (!isCurrent()) return;
@@ -296,16 +313,16 @@
         }, { signal: controller.signal });
         if (!isCurrent()) return;
         root.dataset.state = "ready";
-        status.textContent = `找到 ${found.total} 项 · 第 ${found.page}/${found.totalPages} 页。`;
+        status.textContent = `找到 ${found.total} 条结果 · 第 ${found.page}/${found.totalPages} 页`;
         const scope = el("details", "shj-search__scope");
-        scope.append(el("summary", null, "本次检索范围与整理状态"));
-        scope.append(el("p", null, `索引覆盖 ${found.indexCounts.volumes} 篇、${found.indexCounts.records} 条记录。原文块不推定类别或身份；类别与身份筛选仅作用于对象记录。`));
+        scope.append(el("summary", null, "检索范围"));
+        scope.append(el("p", null, `全书 ${found.indexCounts.volumes} 篇，原文、译注与条目共 ${found.indexCounts.corpusRecords ?? found.indexCounts.records} 条，另有本站导读 ${found.indexCounts.guides || 0} 篇。按类别、分类状态或考辨结果筛选时，只显示经文记载和合并条目。`));
         status.append(scope);
         if (!found.total) {
-          resultsHost.append(el("p", "shj-search__empty", "没有找到相关内容。试试较短的关键词，或清除筛选。"));
+          resultsHost.append(el("p", "shj-search__empty", "试试更短的关键词，或减少筛选条件。"));
           const emptyActions = el("div", "shj-search__actions");
-          const clearEmpty = el("button", "shj-search__clear", "清除筛选并重试"); clearEmpty.type = "button"; clearEmpty.addEventListener("click", onClear);
-          const browseCatalog = el("a", "action-link secondary", "逛分类册"); browseCatalog.href = SHJ.linkTo({ type: "catalog", categoryId: "animal.creature" });
+          const clearEmpty = el("button", "shj-search__clear", "清空关键词和筛选条件"); clearEmpty.type = "button"; clearEmpty.addEventListener("click", onClear);
+          const browseCatalog = el("a", "action-link secondary", "浏览动物与异兽"); browseCatalog.href = SHJ.linkTo({ type: "catalog", categoryId: "animal.creature" });
           emptyActions.append(clearEmpty, browseCatalog);
           resultsHost.append(emptyActions);
         }
@@ -317,8 +334,13 @@
           const previous = el("button", null, "上一页"); previous.type = "button"; previous.disabled = found.page <= 1;
           const next = el("button", null, "下一页"); next.type = "button"; next.disabled = found.page >= found.totalPages;
           const pageLabel = el("span", null, `第 ${found.page}/${found.totalPages} 页`);
-          previous.addEventListener("click", () => runSearch(found.page - 1, false));
-          next.addEventListener("click", () => runSearch(found.page + 1, false));
+          const turnPage = number => {
+            void runSearch(number, false);
+            status.focus({ preventScroll: true });
+            status.scrollIntoView({ behavior: "instant" });
+          };
+          previous.addEventListener("click", () => turnPage(found.page - 1));
+          next.addEventListener("click", () => turnPage(found.page + 1));
           pager.append(previous, pageLabel, next);
           resultsHost.append(pager);
         }
@@ -352,12 +374,13 @@
       sortSelect.value = "source"; pageSize.value = "30";
       resultsHost.replaceChildren();
       root.dataset.state = "idle";
-      status.textContent = "表单已清空；提交后开始检索，空表单可浏览全部记录。";
+      status.textContent = "已清空关键词和筛选条件。直接检索即可浏览全部内容。";
+      queryInput.focus();
     };
     form.addEventListener("submit", onSubmit);
     clear.addEventListener("click", onClear);
     if (uiState.submitted) void runSearch(uiState.page, false);
-    document.title = "检索与浏览 · 山海经";
+    document.title = "全书检索 · 山海经";
     return () => {
       if (activeController) activeController.abort();
       form.removeEventListener("submit", onSubmit);

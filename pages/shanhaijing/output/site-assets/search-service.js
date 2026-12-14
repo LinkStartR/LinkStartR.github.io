@@ -2,7 +2,7 @@
   "use strict";
 
   const SHJ = window.SHJ;
-  const VERSION = "p5-search-1";
+  const VERSION = "p5-search-2";
   const VOLUME_BY_ID = new Map(SHJ.bootstrap.volumes.map((row, index) => [row.volumeId, { ...row, order: index }]));
   const ALLOWED_BLOCK_KINDS = new Set(["original", "translation", "note"]);
   const indexedVolumes = new Map();
@@ -155,9 +155,9 @@
         }],
         sourceRefs: [{ volumeId: volume.volumeId, blockOrder: occurrence.blockOrder, kind: occurrence.sourceLayer, start: occurrence.start, end: occurrence.end, sourceTextSha256: occurrence.sourceTextSha256 }],
         links: [
-          { label: "整理条目", target: { type: "entry", volumeId: volume.volumeId, id: entry.entryId } },
-          { label: "实体候选", target: { type: "candidate", volumeId: volume.volumeId, id: candidate.entityCandidateId } },
-          { label: "打开原文", target: { type: "reader", volumeId: volume.volumeId, blockKey } }
+          { label: "查看条目", target: { type: "entry", volumeId: volume.volumeId, id: entry.entryId } },
+          { label: "所指考辨", target: { type: "candidate", volumeId: volume.volumeId, id: candidate.entityCandidateId } },
+          { label: "阅读原文", target: { type: "reader", volumeId: volume.volumeId, blockKey } }
         ],
         entryId: entry.entryId,
         candidateId: candidate.entityCandidateId,
@@ -280,7 +280,7 @@
           identityAssertions.push(...item.identityAssertions.map(assertion => ({ ...assertion, statuses: [...new Set([...assertion.statuses, "canonical"])] })));
           for (const status of item.identityStatuses) identityStatuses.add(status);
           sourceRefs.push(...item.sourceRefs);
-          links.push({ label: "查看文本出现", target: item.target });
+          links.push({ label: "查看经文记载", target: item.target });
         }
       }
       for (const id of entity.evidenceOccurrenceIds || []) {
@@ -289,7 +289,7 @@
         if (!volumeIndex || !volumeIndex.occurrences.has(id)) throw problem("global.json", entity.entityId, `整理实体证据出现无法回指：${id}`);
         const evidence = volumeIndex.occurrences.get(id);
         sourceRefs.push(...evidence.sourceRefs);
-        links.push({ label: "身份依据出现", target: evidence.target });
+        links.push({ label: "查看考辨依据", target: evidence.target });
       }
       const memberAssertionByOccurrence = new Map();
       for (const item of occurrences) {
@@ -333,6 +333,49 @@
       });
     }
     return records;
+  }
+
+  function buildGuideRecords(guides) {
+    return (guides || []).map(guide => {
+      const refs = [...(guide.sourceRefs || []), ...(guide.terms || []).map(term => term.sourceRef)].filter(Boolean);
+      const sourceRefs = [...new Map(refs.map(ref => [`${ref.volumeId}:${ref.blockOrder}:${ref.kind}`, { ...ref }])).values()];
+      const volumeIds = [...new Set(sourceRefs.map(ref => ref.volumeId))];
+      const first = sourceRefs.filter(ref => ref.kind === "original").sort((a, b) =>
+        (VOLUME_BY_ID.get(a.volumeId)?.order || 0) - (VOLUME_BY_ID.get(b.volumeId)?.order || 0) || a.blockOrder - b.blockOrder
+      )[0] || sourceRefs[0];
+      const id = `guide:${guide.id}`;
+      const searchText = [guide.title, guide.summary, ...(guide.sections || []).flatMap(row => [row.heading, row.text]), ...(guide.terms || []).flatMap(row => [row.word, row.explanation])].filter(Boolean).join(" ");
+      const links = sourceRefs.map(ref => ({
+        label: ref.kind === "translation" ? "阅读对应译文" : ref.kind === "note" ? "阅读相关注释" : "阅读原文",
+        target: { type: "reader", volumeId: ref.volumeId, blockKey: `${ref.volumeId}:${ref.blockOrder}:${ref.kind}` }
+      }));
+      for (const relatedGuideId of guide.relatedGuideIds || []) links.push({ label: "阅读相关导读", target: { type: "guide", id: relatedGuideId } });
+      return {
+        type: "guide",
+        id,
+        stableId: id,
+        guideId: guide.id,
+        title: guide.title,
+        text: guide.summary,
+        summary: guide.summary,
+        sourceExcerpt: guide.summary,
+        searchText,
+        volumeId: first && first.volumeId,
+        volumeIds,
+        volumeOrder: first ? VOLUME_BY_ID.get(first.volumeId).order : Number.MAX_SAFE_INTEGER,
+        blockOrder: first ? first.blockOrder : Number.MAX_SAFE_INTEGER,
+        start: 0,
+        categoryIds: [],
+        categoryStatuses: [],
+        identityStatuses: [],
+        categoryAssertions: [],
+        identityAssertions: [],
+        metadataAssertions: [],
+        sourceRefs,
+        links,
+        target: { type: "guide", id: guide.id }
+      };
+    });
   }
 
   function compareText(a, b) {
@@ -416,7 +459,9 @@
       for (const kind of Object.keys(blockCounts)) blockCounts[kind] += volumeIndex.blockCounts[kind];
     }
     const entities = buildEntityRecords(indexedVolumes, globalData, candidateStatuses);
-    const all = [...objectRecords, ...entities];
+    const corpusRecords = [...objectRecords, ...entities];
+    const guideRecords = buildGuideRecords(SHJ.bootstrap.guides);
+    const all = [...corpusRecords, ...guideRecords];
     all.sort((a, b) => compareSource(a, b) || compareText(a.title, b.title) || compareText(a.stableId, b.stableId));
     const completedVolumes = indexedVolumes.size;
     index = {
@@ -427,7 +472,7 @@
       facets: {
         volumeIds: [...VOLUME_BY_ID.keys()],
         categories: [{ categoryId: "none", label: "尚未确定类别" }, ...(globalData.taxonomy.categories || []).map(row => ({ categoryId: row.categoryId, label: row.label }))],
-        types: ["occurrence", "entity", "original", "translation", "note"],
+        types: ["occurrence", "entity", "original", "translation", "note", "guide"],
         categoryStatuses: [...new Set(all.flatMap(row => row.categoryStatuses))].sort(compareText),
         identityStatuses: [...new Set(all.flatMap(row => row.identityStatuses))].sort(compareText)
       },
@@ -437,7 +482,9 @@
         entities: entities.length,
         blocks: blockCounts.original + blockCounts.translation + blockCounts.note,
         blocksByKind: blockCounts,
-        records: all.length
+        records: all.length,
+        corpusRecords: corpusRecords.length,
+        guides: guideRecords.length
       }
     };
     safeProgress(onProgress, { phase: "ready", completed: completedVolumes, total, counts: index.counts });
@@ -492,7 +539,7 @@
           });
           if (!scoped) return false;
         } else if (volumeIds.size) {
-          const rowVolumes = row.type === "entity" ? row.volumeIds : [row.volumeId];
+          const rowVolumes = ["entity", "guide"].includes(row.type) ? row.volumeIds : [row.volumeId];
           if (!rowVolumes.some(id => volumeIds.has(id))) return false;
         }
         return true;
